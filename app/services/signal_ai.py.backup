@@ -1,0 +1,313 @@
+import json
+import os
+import time
+from typing import Any
+
+import httpx
+
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+CACHE_TTL = 15 * 60
+
+_cache: dict[str, dict[str, Any]] = {}
+
+
+class SignalAIError(Exception):
+    pass
+
+
+class SignalAIService:
+    def __init__(self):
+        self.api_key = os.getenv("OPENROUTER_API_KEY")
+        self.model = os.getenv(
+            "OPENROUTER_MODEL",
+            "openrouter/free",
+        )
+
+        if not self.api_key:
+            raise RuntimeError(
+                "OPENROUTER_API_KEY belum dikonfigurasi."
+            )
+
+    @staticmethod
+    def _cache_key(
+        symbol: str,
+        source_date: str | None,
+        price: float,
+    ) -> str:
+        return f"{symbol}:{source_date}:{price}"
+
+    def _get_cache(self, key: str):
+        item = _cache.get(key)
+
+        if not item:
+            return None
+
+        if time.time() - item["created_at"] > CACHE_TTL:
+            del _cache[key]
+            return None
+
+        return item["data"]
+
+    def _set_cache(self, key: str, data: dict):
+        _cache[key] = {
+            "created_at": time.time(),
+            "data": data,
+        }
+
+    def generate(
+        self,
+        symbol: str,
+        stock: dict,
+        analysis: dict,
+    ):
+        cache_key = self._cache_key(
+            symbol,
+            stock.get("source_date"),
+            stock.get("price", 0),
+        )
+
+        cached = self._get_cache(cache_key)
+
+        if cached:
+            return {
+                **cached,
+                "cached": True,
+            }
+
+        market_data = {
+            "symbol": symbol,
+            "name": stock.get("name"),
+            "market": stock.get("market"),
+            "price": stock.get("price"),
+            "change": stock.get("change"),
+            "change_percent": stock.get("change_percent"),
+
+            "open": stock.get("open"),
+            "high": stock.get("high"),
+            "low": stock.get("low"),
+            "previous_close": stock.get("previous_close"),
+
+            "market_state": stock.get("market_state"),
+            "market_label": stock.get("market_label"),
+            "source_date": stock.get("source_date"),
+
+            "volume": stock.get("volume"),
+            "value": stock.get("value"),
+            "frequency": stock.get("frequency"),
+
+            "foreign_buy": stock.get("foreign_buy"),
+            "foreign_sell": stock.get("foreign_sell"),
+            "net_foreign": stock.get("net_foreign"),
+
+            "trend": analysis.get("trend"),
+            "momentum": analysis.get("momentum"),
+
+            "rsi_14": analysis.get("rsi_14"),
+            "ema_20": analysis.get("ema_20"),
+            "ema_50": analysis.get("ema_50"),
+
+            "volume_ratio": analysis.get("volume_ratio"),
+
+            "support": analysis.get("support"),
+            "resistance": analysis.get("resistance"),
+
+            "support_distance_percent":
+                analysis.get("support_distance_percent"),
+
+            "resistance_distance_percent":
+                analysis.get("resistance_distance_percent"),
+        }
+
+        system_prompt = """
+Kamu adalah Signal AI, lapisan interpretasi pasar milik Raytech Signal.
+
+Tugasmu adalah menjelaskan data pasar saham Indonesia yang SUDAH dihitung
+oleh backend Raytech Signal.
+
+ATURAN WAJIB:
+
+1. Gunakan HANYA data yang diberikan.
+2. Jangan membuat angka baru.
+3. Jangan mengubah nilai numerik.
+4. Jangan mengklaim memiliki data real-time di luar input.
+5. Jangan membuat target harga yang tidak terdapat dalam data.
+6. Jangan memberikan rekomendasi beli atau jual.
+7. Jangan menggunakan istilah Strong Buy, Buy, Sell, atau Strong Sell.
+8. Jangan menjanjikan keuntungan.
+9. Jangan membuat prediksi pasti.
+10. Bullish, netral, dan bearish harus dijelaskan sebagai SKENARIO,
+    bukan forecast.
+11. Gunakan Bahasa Indonesia yang profesional, natural, singkat,
+    dan tidak terlalu baku.
+12. Istilah RSI, EMA, support, resistance, bullish, bearish, volume,
+    dan foreign flow boleh tetap dalam bahasa Inggris.
+13. Bila suatu informasi tidak tersedia dalam input, jangan membahasnya.
+14. Jangan menyebut dirimu sebagai penasihat investasi.
+
+Gaya bahasa:
+
+Bagus:
+"Momentum masih cenderung lemah dengan RSI di area 36,3."
+
+Hindari:
+"Berdasarkan hasil analisis tersebut di atas dapat disimpulkan..."
+
+Jawaban harus fokus pada kondisi pasar saat ini dan risiko.
+"""
+
+        user_prompt = f"""
+Analisis data Raytech Signal berikut.
+
+DATA TERSTRUKTUR:
+
+{json.dumps(market_data, ensure_ascii=False, indent=2)}
+
+Buat interpretasi terstruktur sesuai schema yang diminta.
+"""
+
+        payload = {
+            "model": self.model,
+
+            "messages": [
+                {
+                    "role": "system",
+                    "content": system_prompt,
+                },
+                {
+                    "role": "user",
+                    "content": user_prompt,
+                },
+            ],
+
+            "temperature": 0.2,
+
+            "provider": {
+                "require_parameters": True,
+            },
+
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "signal_analysis",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "ringkasan": {
+                                "type": "string",
+                            },
+                            "kondisi_pasar": {
+                                "type": "string",
+                            },
+                            "momentum": {
+                                "type": "string",
+                            },
+                            "level_penting": {
+                                "type": "string",
+                            },
+                            "foreign_flow": {
+                                "type": "string",
+                            },
+                            "skenario_bullish": {
+                                "type": "string",
+                            },
+                            "skenario_netral": {
+                                "type": "string",
+                            },
+                            "skenario_bearish": {
+                                "type": "string",
+                            },
+                            "risiko": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                },
+                            },
+                        },
+                        "required": [
+                            "ringkasan",
+                            "kondisi_pasar",
+                            "momentum",
+                            "level_penting",
+                            "foreign_flow",
+                            "skenario_bullish",
+                            "skenario_netral",
+                            "skenario_bearish",
+                            "risiko",
+                        ],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+        }
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+
+            "HTTP-Referer": "https://stock.raytech.cloud",
+            "X-Title": "Raytech Signal",
+        }
+
+        try:
+            response = httpx.post(
+                OPENROUTER_URL,
+                headers=headers,
+                json=payload,
+                timeout=60.0,
+            )
+
+        except httpx.RequestError as exc:
+            raise SignalAIError(
+                f"Gagal menghubungi Signal AI: {exc}"
+            )
+
+        if response.status_code == 429:
+            raise SignalAIError(
+                "Kuota Signal AI sedang penuh. Coba beberapa saat lagi."
+            )
+
+        if response.status_code != 200:
+            raise SignalAIError(
+                f"OpenRouter mengembalikan HTTP "
+                f"{response.status_code}: {response.text[:300]}"
+            )
+
+        body = response.json()
+
+        try:
+            content = (
+                body["choices"][0]["message"]["content"]
+            )
+
+            ai_result = json.loads(content)
+
+        except (
+            KeyError,
+            IndexError,
+            json.JSONDecodeError,
+            TypeError,
+        ) as exc:
+            raise SignalAIError(
+                "Respons AI tidak dapat diproses."
+            ) from exc
+
+        result = {
+            "symbol": symbol,
+            "model": body.get("model", self.model),
+            "source_date": stock.get("source_date"),
+            "generated_at": int(time.time()),
+            "analysis": ai_result,
+        }
+
+        self._set_cache(
+            cache_key,
+            result,
+        )
+
+        return {
+            **result,
+            "cached": False,
+        }

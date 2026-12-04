@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+httpx
+pandas
+numpy
+pydantic
+sqlalchemy
+psycopg[binary]
+authlib
+PyJWT
+itsdangerous
