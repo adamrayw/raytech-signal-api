@@ -8,7 +8,9 @@ from typing import Any
 import httpx
 
 
-HELIPOD_URL = "https://ai.helipod.io/v1/chat/completions"
+APPVERSE_BASE_URL = "https://ai.appverse.id/v1"
+APPVERSE_MODEL = "tokenplan/deepseek-v4.1-flash-uncensored"
+AI_TIMEOUT = 120.0
 CACHE_TTL = 15 * 60
 
 _cache: dict[str, dict[str, Any]] = {}
@@ -22,14 +24,24 @@ class SignalAIService:
     def __init__(self):
         # Defensive cleanup: aman walaupun .env tidak sengaja memakai quote.
         self.api_key = (
-            os.getenv("HELIPOD_API_KEY", "")
+            os.getenv("APPVERSE_API_KEY", "")
             .strip()
             .strip('"')
             .strip("'")
         )
 
+        self.base_url = (
+            os.getenv("APPVERSE_BASE_URL", APPVERSE_BASE_URL)
+            .strip()
+            .strip('"')
+            .strip("'")
+            .rstrip("/")
+        )
+
+        self.url = f"{self.base_url}/chat/completions"
+
         self.model = (
-            os.getenv("HELIPOD_MODEL", "deepseek-v4.1-flash")
+            os.getenv("APPVERSE_MODEL", APPVERSE_MODEL)
             .strip()
             .strip('"')
             .strip("'")
@@ -37,7 +49,7 @@ class SignalAIService:
 
         if not self.api_key:
             raise RuntimeError(
-                "HELIPOD_API_KEY belum dikonfigurasi."
+                "APPVERSE_API_KEY belum dikonfigurasi."
             )
 
     # =========================================================
@@ -455,7 +467,7 @@ class SignalAIService:
         return json.loads(content)
 
     # =========================================================
-    # HELIPOD
+    # APPVERSE
     # =========================================================
 
     def _request_ai(self, facts: dict) -> tuple[dict, str]:
@@ -501,6 +513,9 @@ Kamu hanya boleh menghasilkan:
 - kondisi_pasar
 - momentum
 
+Balas HANYA dengan objek JSON valid tanpa markdown atau teks lain,
+dengan kunci persis: ringkasan, kondisi_pasar, momentum.
+
 Semua angka dan skenario harga akan dibuat sendiri oleh backend Raytech.
 """
 
@@ -538,10 +553,10 @@ Semua angka dan skenario harga akan dibuat sendiri oleh backend Raytech.
 
         try:
             response = httpx.post(
-                HELIPOD_URL,
+                self.url,
                 headers=headers,
                 json=payload,
-                timeout=60.0,
+                timeout=AI_TIMEOUT,
             )
 
         except httpx.RequestError as exc:
@@ -557,24 +572,45 @@ Semua angka dan skenario harga akan dibuat sendiri oleh backend Raytech.
 
         if response.status_code != 200:
             raise SignalAIError(
-                "Helipod mengembalikan HTTP "
+                "Layanan AI mengembalikan HTTP "
                 f"{response.status_code}: "
                 f"{response.text[:300]}"
             )
 
-        body = response.json()
+        try:
+            body = response.json()
+            message = body["choices"][0]["message"]
+
+            if not isinstance(message, dict):
+                raise TypeError("message bukan objek")
+
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            raise SignalAIError(
+                "Respons AI tidak dapat diproses."
+            ) from exc
+
+        # Sebagian model reasoning mengisi content kosong dan
+        # menaruh teks di reasoning_content.
+        content = (
+            message.get("content")
+            or message.get("reasoning_content")
+            or ""
+        )
 
         try:
-            content = (
-                body["choices"][0]["message"]["content"]
-            )
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("content kosong")
 
             result = self._parse_json_content(content)
 
         except (
-            KeyError,
-            IndexError,
-            TypeError,
+            ValueError,
             json.JSONDecodeError,
         ) as exc:
             raise SignalAIError(

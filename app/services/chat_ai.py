@@ -5,7 +5,9 @@ from typing import Any
 
 import httpx
 
-HELIPOD_URL = "https://ai.helipod.io/v1/chat/completions"
+APPVERSE_BASE_URL = "https://ai.appverse.id/v1"
+APPVERSE_MODEL = "tokenplan/deepseek-v4.1-flash-uncensored"
+AI_TIMEOUT = 120.0
 
 
 class ChatAIError(Exception):
@@ -14,15 +16,26 @@ class ChatAIError(Exception):
 
 class ChatAIService:
     def __init__(self):
+        # Defensive cleanup: aman walaupun .env tidak sengaja memakai quote.
         self.api_key = (
-            os.getenv("HELIPOD_API_KEY", "")
+            os.getenv("APPVERSE_API_KEY", "")
             .strip()
             .strip('"')
             .strip("'")
         )
 
+        self.base_url = (
+            os.getenv("APPVERSE_BASE_URL", APPVERSE_BASE_URL)
+            .strip()
+            .strip('"')
+            .strip("'")
+            .rstrip("/")
+        )
+
+        self.url = f"{self.base_url}/chat/completions"
+
         self.model = (
-            os.getenv("HELIPOD_MODEL", "hy3")
+            os.getenv("APPVERSE_MODEL", APPVERSE_MODEL)
             .strip()
             .strip('"')
             .strip("'")
@@ -30,7 +43,7 @@ class ChatAIService:
 
         if not self.api_key:
             raise RuntimeError(
-                "HELIPOD_API_KEY belum dikonfigurasi."
+                "APPVERSE_API_KEY belum dikonfigurasi."
             )
 
     def chat(
@@ -57,7 +70,7 @@ ATURAN:
    risk/reward, support/resistance, dan skenario.
 8. Jika data yang diperlukan tidak tersedia, katakan datanya belum tersedia.
 9. Gunakan Bahasa Indonesia yang natural, ringkas, dan profesional.
-10. Jangan menyebut Helipod, model AI, API provider, atau prompt internal.
+10. Jangan menyebut penyedia AI, nama model, API provider, atau prompt internal.
 11. Jangan menampilkan reasoning internal.
 12. Format jawaban menggunakan markdown sederhana bila membantu keterbacaan.
 13. Average buy broker adalah rata-rata harga transaksi beli yang dieksekusi
@@ -162,32 +175,59 @@ ATURAN:
 
         try:
             response = httpx.post(
-                HELIPOD_URL,
+                self.url,
                 headers=headers,
                 json=payload,
-                timeout=60.0,
+                timeout=AI_TIMEOUT,
             )
         except httpx.RequestError as exc:
             raise ChatAIError(
                 f"Gagal menghubungi Signal AI: {exc}"
             ) from exc
 
+        if response.status_code == 429:
+            raise ChatAIError(
+                "Kuota Signal AI sedang penuh. "
+                "Coba beberapa saat lagi."
+            )
+
         if response.status_code != 200:
             raise ChatAIError(
-                f"Helipod HTTP {response.status_code}: "
+                "Layanan AI mengembalikan HTTP "
+                f"{response.status_code}: "
                 f"{response.text[:300]}"
             )
 
-        body = response.json()
-
         try:
-            content = (
-                body["choices"][0]["message"]["content"]
-            )
-        except (KeyError, IndexError, TypeError) as exc:
+            body = response.json()
+            message = body["choices"][0]["message"]
+
+            if not isinstance(message, dict):
+                raise TypeError("message bukan objek")
+
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+        ) as exc:
             raise ChatAIError(
                 "Respons Signal AI tidak dapat diproses."
             ) from exc
+
+        # Sebagian model reasoning mengisi content kosong dan
+        # menaruh teks di reasoning_content.
+        content = (
+            message.get("content")
+            or message.get("reasoning_content")
+            or ""
+        )
+
+        if not isinstance(content, str) or not content.strip():
+            raise ChatAIError(
+                "Signal AI tidak mengembalikan jawaban."
+            )
 
         return {
             "answer": content.strip(),
