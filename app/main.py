@@ -87,6 +87,8 @@ class StockChatRequest(BaseModel):
         default_factory=list
     )
 
+    mode: str = Field(default="chat")
+
 @app.get("/")
 def root():
 
@@ -249,12 +251,14 @@ def stock_chat(
             message=request.message.strip(),
             context=context,
             history=history_messages,
+            mode=request.mode,
         )
 
         return {
             "symbol": symbol,
             "answer": result["answer"],
             "ai_assisted": True,
+            "entry_plan": result.get("entry_plan"),
         }
 
     except ChatAIError as exc:
